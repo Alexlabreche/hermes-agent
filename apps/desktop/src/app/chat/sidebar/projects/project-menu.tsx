@@ -1,4 +1,5 @@
 import { useStore } from '@nanostores/react'
+import type * as React from 'react'
 import { useState } from 'react'
 
 import { Button } from '@/components/ui/button'
@@ -46,7 +47,8 @@ export function ProjectMenu({
   project,
   isActive,
   scoped = false,
-  onExitScope
+  onExitScope,
+  anchorRef
 }: {
   project: SidebarProjectTree
   isActive: boolean
@@ -54,6 +56,11 @@ export function ProjectMenu({
   // now-defunct scope.
   scoped?: boolean
   onExitScope?: () => void
+  // Anchor the appearance popover to the whole row instead of the kebab, so it
+  // opens flush against the sidebar's content-facing edge — otherwise a
+  // right-side sidebar drags the picker across the entire panel (the kebab
+  // lives at the row's outer edge). Falls back to the kebab when absent.
+  anchorRef?: React.RefObject<HTMLElement | null>
 }) {
   const { t } = useI18n()
   const p = t.sidebar.projects
@@ -81,26 +88,31 @@ export function ProjectMenu({
     }
   }
 
+  const trigger = (
+    <DropdownMenuTrigger asChild>
+      <button
+        aria-label={p.menu}
+        className={cn(
+          'grid size-4 shrink-0 place-items-center rounded-sm bg-transparent text-(--ui-text-quaternary) opacity-0 transition-opacity hover:bg-(--ui-control-hover-background) hover:text-foreground data-[state=open]:opacity-100',
+          // In the project header reveal on the whole header hover; in overview
+          // rows reveal on the row hover.
+          scoped ? 'group-hover/section:opacity-100' : 'group-hover/workspace:opacity-100'
+        )}
+        onClick={event => event.stopPropagation()}
+        type="button"
+      >
+        <Codicon name="kebab-vertical" size="0.75rem" />
+      </button>
+    </DropdownMenuTrigger>
+  )
+
   return (
     <Popover onOpenChange={setAppearanceOpen} open={appearanceOpen}>
+      {/* Position the appearance popover against the row (when a ref is wired);
+          the kebab is only the dropdown trigger then. */}
+      {anchorRef ? <PopoverAnchor virtualRef={anchorRef as React.RefObject<HTMLElement>} /> : null}
       <DropdownMenu>
-        <PopoverAnchor asChild>
-          <DropdownMenuTrigger asChild>
-            <button
-              aria-label={p.menu}
-              className={cn(
-                'grid size-4 shrink-0 place-items-center rounded-sm bg-transparent text-(--ui-text-quaternary) opacity-0 transition-opacity hover:bg-(--ui-control-hover-background) hover:text-foreground data-[state=open]:opacity-100',
-                // In the project header reveal on the whole header hover; in overview
-                // rows reveal on the row hover.
-                scoped ? 'group-hover/section:opacity-100' : 'group-hover/workspace:opacity-100'
-              )}
-              onClick={event => event.stopPropagation()}
-              type="button"
-            >
-              <Codicon name="kebab-vertical" size="0.75rem" />
-            </button>
-          </DropdownMenuTrigger>
-        </PopoverAnchor>
+        {anchorRef ? trigger : <PopoverAnchor asChild>{trigger}</PopoverAnchor>}
         {/* Closing the menu refocuses the trigger (also the popover anchor),
             which the appearance popover would read as focus-outside and die on.
             Suppress that refocus so it survives. */}

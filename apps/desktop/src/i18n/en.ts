@@ -1202,7 +1202,10 @@ export const en: Translations = {
       startWorkFailed: 'Could not create worktree',
       removeWorktree: 'Remove worktree',
       removeWorktreeFailed: 'Could not remove worktree (uncommitted changes?)',
-      enter: label => `Open ${label}`
+      enter: label => `Open ${label}`,
+      reorder: label => `Reorder ${label}`,
+      toggle: label => `Toggle ${label} sessions`,
+      back: 'All projects'
     },
     newSessionIn: label => `New session in ${label}`,
     showMoreIn: (count, label) => `Show ${count} more in ${label}`,

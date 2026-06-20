@@ -8,12 +8,13 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import type { HermesGitWorktree } from '@/global'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { cn } from '@/lib/utils'
 import { $dismissedWorktreeIds, dismissWorktree } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
 import { removeWorktreePath } from '@/store/projects'
 
-import { SIDEBAR_STACK, useWorkspaceNodeOpen } from './model'
+import { SidebarRowStack } from '../chrome'
+
+import { useWorkspaceNodeOpen } from './model'
 import { SidebarWorkspaceGroup } from './workspace-group'
 import {
   mergeRepoWorktreeGroups,
@@ -24,19 +25,6 @@ import {
 } from './workspace-groups'
 import { WorkspaceAddButton, WorkspaceHeader } from './workspace-header'
 
-// A muted "Loading…" row — used while a project's git worktrees / lane recents
-// stream in, so the entered project doesn't read as finished-but-empty.
-function SidebarLoadingRow() {
-  const { t } = useI18n()
-
-  return (
-    <div className="flex min-h-7 items-center gap-1.5 rounded-lg pl-2 text-[0.75rem] text-(--ui-text-tertiary)">
-      <Codicon className="shrink-0 text-(--ui-text-quaternary)" name="loading" size="0.75rem" spinning />
-      <span>{t.sidebar.loading}</span>
-    </div>
-  )
-}
-
 // The entered project's body. Main-checkout sessions render directly — no
 // redundant repo/branch header (the breadcrumb already names the project). Only
 // linked worktrees nest, shown by branch. Multi-folder projects keep per-repo
@@ -45,7 +33,6 @@ export function EnteredProjectContent({
   project,
   renderRows,
   onNewSession,
-  lanesLoading = false,
   repoWorktrees,
   liveSessions,
   removedSessionIds
@@ -53,7 +40,6 @@ export function EnteredProjectContent({
   project: SidebarProjectTree
   renderRows: (sessions: SessionInfo[]) => React.ReactNode
   onNewSession?: (path: null | string) => void
-  lanesLoading?: boolean
   repoWorktrees?: Record<string, HermesGitWorktree[]>
   liveSessions?: SessionInfo[]
   removedSessionIds?: ReadonlySet<string>
@@ -78,7 +64,6 @@ export function EnteredProjectContent({
           showHeader={!single}
         />
       ))}
-      {lanesLoading && <SidebarLoadingRow />}
     </>
   )
 }
@@ -245,7 +230,7 @@ function RepoFlatSection({
   }
 
   return (
-    <div className={SIDEBAR_STACK}>
+    <SidebarRowStack>
       <WorkspaceHeader
         action={
           onNewSession && <WorkspaceAddButton label={s.newSessionIn(repo.label)} onClick={() => onNewSession(repo.path)} />
@@ -257,8 +242,8 @@ function RepoFlatSection({
         onToggle={toggleOpen}
         open={open}
       />
-      {open && <div className={cn(SIDEBAR_STACK, 'pl-2.5')}>{body}</div>}
+      {open && <SidebarRowStack className="pl-2.5">{body}</SidebarRowStack>}
       {removeDialog}
-    </div>
+    </SidebarRowStack>
   )
 }

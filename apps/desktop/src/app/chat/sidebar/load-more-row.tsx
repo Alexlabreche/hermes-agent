@@ -1,4 +1,5 @@
 import { Codicon } from '@/components/ui/codicon'
+import { GlyphSpinner } from '@/components/ui/glyph-spinner'
 import { useI18n } from '@/i18n'
 
 interface SidebarLoadMoreRowProps {
@@ -22,7 +23,7 @@ export function SidebarLoadMoreRow({ step, onClick, loading = false }: SidebarLo
       onClick={onClick}
       type="button"
     >
-      <Codicon name={loading ? 'loading' : 'ellipsis'} size="0.75rem" spinning={loading} />
+      {loading ? <GlyphSpinner ariaLabel={label} className="text-[0.75rem]" /> : <Codicon name="ellipsis" size="0.75rem" />}
     </button>
   )
 }

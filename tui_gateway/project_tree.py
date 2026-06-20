@@ -296,6 +296,41 @@ def _build_repos(sessions: list[dict], resolve: Optional[Resolve], hydrate: bool
     return repo_list
 
 
+def _seed_folder_repos(
+    repos: list[dict], folders: list[dict], resolve: Optional[Resolve]
+) -> list[dict]:
+    """Ensure every declared project folder shows as a repo, even with 0 sessions.
+
+    A brand-new project (or any project whose sessions haven't loaded yet) has an
+    empty session-derived ``repos`` list. That breaks two things on the desktop:
+    the entered-project view renders blank (it early-returns on no repos), and the
+    optimistic live-session overlay has no lane to drop a freshly-created session
+    into — so a new session in the project only appears after a full tree refresh.
+    Seeding each folder as an empty repo fixes both: the overlay matches a new
+    session's cwd under the folder root, and the drill-in renders a real (if
+    empty) project body. Folders already covered by a session-derived repo (same
+    git root) are left untouched.
+    """
+    seen = {r["id"] for r in repos} | {r["path"] for r in repos if r.get("path")}
+    seeded = list(repos)
+
+    for folder in folders or []:
+        raw = (folder.get("path") or "").strip()
+        if not raw:
+            continue
+        info = resolve(raw) if resolve else None
+        root = (info or {}).get("repo_root") or re.sub(r"[/\\]+$", "", raw)
+        if not root or root in seen:
+            continue
+        seeded.append({"id": root, "label": base_name(root) or root, "path": root, "groups": [], "sessionCount": 0})
+        seen.add(root)
+
+    if len(seeded) != len(repos):
+        _disambiguate_labels(seeded)
+
+    return seeded
+
+
 # ---------------------------------------------------------------------------
 # Explicit-project ownership
 # ---------------------------------------------------------------------------
@@ -441,6 +476,9 @@ def build_tree(
     for project in active_projects:
         psessions = by_project.get(project["id"], [])
         scoped_ids.extend(s["id"] for s in psessions if s.get("id"))
+        repos = _seed_folder_repos(
+            _build_repos(psessions, resolve, hydrate), project.get("folders") or [], resolve
+        )
         result.append(
             _project_node(
                 pid=project["id"],
@@ -448,7 +486,7 @@ def build_tree(
                 path=project.get("primary_path"),
                 color=project.get("color"),
                 icon=project.get("icon"),
-                repos=_build_repos(psessions, resolve, hydrate),
+                repos=repos,
                 session_count=len(psessions),
                 last_active=_last_active(psessions),
                 preview_sessions=_previews(psessions),

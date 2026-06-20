@@ -6,10 +6,10 @@ import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { newSessionInProfile } from '@/store/profile'
 
-import { countLabel } from '../chrome'
+import { countLabel, SidebarRowStack } from '../chrome'
 import { SidebarLoadMoreRow } from '../load-more-row'
 
-import { SIDEBAR_GROUP_PAGE, SIDEBAR_STACK, useWorkspaceNodeOpen } from './model'
+import { SIDEBAR_GROUP_PAGE, useWorkspaceNodeOpen } from './model'
 import type { SidebarSessionGroup } from './workspace-groups'
 import { WorkspaceAddButton, WorkspaceHeader, WorkspaceMenu, WorkspaceShowMoreButton } from './workspace-header'
 
@@ -57,7 +57,7 @@ export function SidebarWorkspaceGroup({ group, renderRows, onNewSession, onRemov
   }
 
   return (
-    <div className={SIDEBAR_STACK}>
+    <SidebarRowStack>
       <WorkspaceHeader
         action={
           (onNewSession || isProfileGroup || onRemove) && (
@@ -100,6 +100,6 @@ export function SidebarWorkspaceGroup({ group, renderRows, onNewSession, onRemov
             ))}
         </>
       )}
-    </div>
+    </SidebarRowStack>
   )
 }

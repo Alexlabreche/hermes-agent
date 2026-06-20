@@ -425,7 +425,9 @@ def update_project(
 ) -> bool:
     """Patch top-level project fields. Only provided fields change.
 
-    ``board_slug`` accepts an empty string to clear the binding.
+    ``icon``, ``color``, and ``board_slug`` accept an empty string to clear
+    (store NULL) — passing ``None`` leaves the field untouched, so callers that
+    want to clear must send ``""``.
     """
     sets: List[str] = []
     params: List[object] = []
@@ -440,10 +442,10 @@ def update_project(
         params.append(description)
     if icon is not None:
         sets.append("icon = ?")
-        params.append(icon)
+        params.append(icon or None)
     if color is not None:
         sets.append("color = ?")
-        params.append(color)
+        params.append(color or None)
     if board_slug is not None:
         sets.append("board_slug = ?")
         params.append(normalize_slug(board_slug) if board_slug.strip() else None)

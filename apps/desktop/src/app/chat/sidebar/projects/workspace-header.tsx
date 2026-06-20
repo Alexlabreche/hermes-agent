@@ -19,7 +19,7 @@ import { cn } from '@/lib/utils'
 import { notifyError } from '@/store/notifications'
 import { copyPath, revealPath, startWorkInRepo } from '@/store/projects'
 
-import { SidebarCount } from '../chrome'
+import { SidebarCount, SidebarRowLead } from '../chrome'
 
 // "+" affordance shared by repo and worktree headers — reveals on header hover.
 export function WorkspaceAddButton({ label, onClick }: { label: string; onClick: () => void }) {
@@ -206,7 +206,7 @@ export function WorkspaceHeader({
         onClick={onToggle}
         type="button"
       >
-        {icon}
+        <SidebarRowLead>{icon}</SidebarRowLead>
         <span className="min-w-0 truncate">{label}</span>
         <span className="shrink-0">
           <SidebarCount>{count}</SidebarCount>

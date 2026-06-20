@@ -28,6 +28,7 @@ const SIDEBAR_SESSION_ORDER_STORAGE_KEY = 'hermes.desktop.sessionOrder'
 const SIDEBAR_SESSION_ORDER_MANUAL_STORAGE_KEY = 'hermes.desktop.sessionOrder.manual'
 const SIDEBAR_WORKSPACE_ORDER_STORAGE_KEY = 'hermes.desktop.workspaceOrder'
 const SIDEBAR_WORKSPACE_PARENT_ORDER_STORAGE_KEY = 'hermes.desktop.workspaceParentOrder'
+const SIDEBAR_PROJECT_ORDER_STORAGE_KEY = 'hermes.desktop.projectOrder'
 const SIDEBAR_WORKSPACE_COLLAPSED_STORAGE_KEY = 'hermes.desktop.workspaceCollapsed'
 const SIDEBAR_DISMISSED_AUTO_PROJECTS_STORAGE_KEY = 'hermes.desktop.dismissedAutoProjects'
 const SIDEBAR_DISMISSED_WORKTREES_STORAGE_KEY = 'hermes.desktop.dismissedWorktrees'
@@ -67,6 +68,10 @@ export const $sidebarWorkspaceOrderIds = atom(storedStringArray(SIDEBAR_WORKSPAC
 // Order of the top-level repo "parent" groups in the worktree tree (worktrees
 // within a parent reuse $sidebarWorkspaceOrderIds).
 export const $sidebarWorkspaceParentOrderIds = atom(storedStringArray(SIDEBAR_WORKSPACE_PARENT_ORDER_STORAGE_KEY))
+// Manual drag-order of projects in the overview. Empty = the deterministic
+// default sort (active first, explicit before auto, by recency); once the user
+// drags a project their order wins (orderByIds surfaces new projects on top).
+export const $sidebarProjectOrderIds = atom(storedStringArray(SIDEBAR_PROJECT_ORDER_STORAGE_KEY))
 // Repo/worktree nodes that the user has explicitly COLLAPSED. Absent = open, so
 // a project's folders auto-open when you enter it (and persist your collapses
 // across reloads). Keyed by stable node id (repo root / worktree path).
@@ -116,6 +121,7 @@ $sidebarWorkspaceOrderIds.subscribe(ids => persistStringArray(SIDEBAR_WORKSPACE_
 $sidebarWorkspaceParentOrderIds.subscribe(ids =>
   persistStringArray(SIDEBAR_WORKSPACE_PARENT_ORDER_STORAGE_KEY, [...ids])
 )
+$sidebarProjectOrderIds.subscribe(ids => persistStringArray(SIDEBAR_PROJECT_ORDER_STORAGE_KEY, [...ids]))
 $sidebarWorkspaceCollapsedIds.subscribe(ids =>
   persistStringArray(SIDEBAR_WORKSPACE_COLLAPSED_STORAGE_KEY, [...ids])
 )
@@ -247,6 +253,12 @@ export function setSidebarWorkspaceOrderIds(ids: string[]) {
 export function setSidebarWorkspaceParentOrderIds(ids: string[]) {
   if (!arraysEqual($sidebarWorkspaceParentOrderIds.get(), ids)) {
     $sidebarWorkspaceParentOrderIds.set(ids)
+  }
+}
+
+export function setSidebarProjectOrderIds(ids: string[]) {
+  if (!arraysEqual($sidebarProjectOrderIds.get(), ids)) {
+    $sidebarProjectOrderIds.set(ids)
   }
 }
 

@@ -1389,7 +1389,10 @@ export const zh: Translations = {
       startWorkFailed: '无法创建工作树',
       removeWorktree: '移除工作树',
       removeWorktreeFailed: '无法移除工作树（存在未提交更改？）',
-      enter: label => `打开 ${label}`
+      enter: label => `打开 ${label}`,
+      reorder: label => `重新排序 ${label}`,
+      toggle: label => `展开/收起 ${label} 会话`,
+      back: '全部项目'
     },
     newSessionIn: label => `在 ${label} 中新建会话`,
     showMoreIn: (count, label) => `在 ${label} 中再显示 ${count} 个`,

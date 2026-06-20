@@ -22,6 +22,7 @@ import { PlatformAvatar } from '@/app/messaging/platform-icon'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { DisclosureCaret } from '@/components/ui/disclosure-caret'
+import { GlyphSpinner } from '@/components/ui/glyph-spinner'
 import { KbdGroup } from '@/components/ui/kbd'
 import { SearchField } from '@/components/ui/search-field'
 import {
@@ -53,6 +54,7 @@ import {
   $sidebarOpen,
   $sidebarOverlayMounted,
   $sidebarPinsOpen,
+  $sidebarProjectOrderIds,
   $sidebarRecentsOpen,
   $sidebarSessionOrderIds,
   $sidebarSessionOrderManual,
@@ -64,6 +66,7 @@ import {
   setSidebarAgentsGrouped,
   setSidebarCronOpen,
   setSidebarPinsOpen,
+  setSidebarProjectOrderIds,
   setSidebarRecentsOpen,
   setSidebarSessionOrderIds,
   setSidebarSessionOrderManual,
@@ -88,7 +91,6 @@ import {
   $projectTreeLoading,
   $removedSessionIds,
   $reposScanning,
-  $scopedSessionIds,
   ALL_PROJECTS,
   enterProject,
   exitProjectScope,
@@ -127,8 +129,10 @@ import { ProfileRail } from './profile-switcher'
 import { ProjectDialog } from './project-dialog'
 import {
   EnteredProjectContent,
+  overlayLiveLanes,
   overlayLivePreviews,
   PROJECT_PREVIEW_COUNT,
+  ProjectBackRow,
   ProjectMenu,
   ProjectOverviewRow,
   projectTreeCwd,
@@ -219,7 +223,15 @@ function ReorderableList({
   onReorder: (ids: string[]) => void
   sensors?: ReturnType<typeof useSensors>
 }) {
-  const handleDragEnd = ({ active, over }: DragEndEvent) => {
+  const handleDragEnd = ({ activatorEvent, active, over }: DragEndEvent) => {
+    // dnd-kit only restores focus for keyboard drags; after a pointer drop the
+    // browser leaves :focus on the grab handle, which keeps a focus-within
+    // grabber/affordance reveal stuck "on". Drop that focus so the row returns
+    // to its resting state once the pointer moves away.
+    if (!(activatorEvent instanceof KeyboardEvent)) {
+      ;(document.activeElement as HTMLElement | null)?.blur()
+    }
+
     if (!over || active.id === over.id) {
       return
     }
@@ -393,10 +405,10 @@ export function ChatSidebar({
   const agentOrderManual = useStore($sidebarSessionOrderManual)
   const workspaceOrderIds = useStore($sidebarWorkspaceOrderIds)
   const workspaceParentOrderIds = useStore($sidebarWorkspaceParentOrderIds)
+  const projectOrderIds = useStore($sidebarProjectOrderIds)
   const projects = useStore($projects)
   const projectTree = useStore($projectTree)
   const projectTreeLoading = useStore($projectTreeLoading)
-  const scopedSessionIds = useStore($scopedSessionIds)
   const removedSessionIds = useStore($removedSessionIds)
   const reposScanning = useStore($reposScanning)
   const activeProjectId = useStore($activeProjectId)
@@ -640,7 +652,7 @@ export function ChatSidebar({
   // `projects.tree` already unifies explicit projects + auto repos and folds
   // linked worktrees under their main repo. The desktop only layers local view
   // state on top: dismissed auto-projects, persisted repo/lane order, and the
-  // overview sort. Membership (scopedSessionIds) comes straight from the store.
+  // overview sort. Membership is the backend tree's — never re-derived here.
   const projectModel = useMemo<SidebarProjectTree[]>(() => {
     if (showAllProfiles) {
       return []
@@ -648,13 +660,17 @@ export function ChatSidebar({
 
     const dismissed = new Set(dismissedAutoProjects)
 
-    return sortProjectsForOverview(
+    const sorted = sortProjectsForOverview(
       projectTree
         .filter(node => !(node.isAuto && dismissed.has(node.id)))
         .map(project => ({ ...project, repos: orderRepos(project.repos) })),
       activeProjectId
     )
-  }, [showAllProfiles, projectTree, dismissedAutoProjects, orderRepos, activeProjectId])
+
+    // Layer the user's manual drag-order on top of the deterministic sort. Empty
+    // (default) returns `sorted` untouched; new projects surface on top.
+    return orderByIds(sorted, project => project.id, projectOrderIds)
+  }, [showAllProfiles, projectTree, dismissedAutoProjects, orderRepos, activeProjectId, projectOrderIds])
 
   // The overview only renders in grouped mode; the model stays live regardless
   // so scoping is consistent across views.
@@ -678,30 +694,21 @@ export function ChatSidebar({
   // Entering a project lazily hydrates its full lanes (repo -> lane -> sessions)
   // from the backend — same grouping/ids as the overview, just with rows.
   const [enteredProjectTree, setEnteredProjectTree] = useState<SidebarProjectTree | null>(null)
-  const [enteredProjectLoading, setEnteredProjectLoading] = useState(false)
 
   useEffect(() => {
     if (!enteredProjectId || !gatewayReady) {
       setEnteredProjectTree(null)
-      setEnteredProjectLoading(false)
 
       return
     }
 
     let cancelled = false
 
-    setEnteredProjectLoading(true)
-    void fetchProjectSessions(enteredProjectId)
-      .then(project => {
-        if (!cancelled) {
-          setEnteredProjectTree(project)
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setEnteredProjectLoading(false)
-        }
-      })
+    void fetchProjectSessions(enteredProjectId).then(project => {
+      if (!cancelled) {
+        setEnteredProjectTree(project)
+      }
+    })
 
     return () => {
       cancelled = true
@@ -728,6 +735,16 @@ export function ChatSidebar({
     return { ...hydrated, repos: orderRepos(hydrated.repos) }
   }, [overviewEnteredProject, enteredProjectTree, orderRepos])
 
+  // Overlay live `$sessions` onto the entered project so a just-created session
+  // (which the backend snapshot hasn't folded in yet) counts as content and
+  // renders immediately — same optimistic layer as the overview previews. The
+  // backend now seeds each project folder as an (empty) repo, so the overlay
+  // always has a lane to place a new in-project session into.
+  const enteredProjectContent = useMemo(
+    () => (enteredProject ? overlayLiveLanes(enteredProject, agentSessions, removedSessionIds) : undefined),
+    [enteredProject, agentSessions, removedSessionIds]
+  )
+
   const scopedRepoPaths = useMemo(
     () =>
       enteredProject ? enteredProject.repos.map(repo => repo.path).filter((path): path is string => Boolean(path)) : [],
@@ -735,12 +752,7 @@ export function ChatSidebar({
   )
 
   // git worktree list is a VISUAL-only enhancer (empty lanes); never membership.
-  const [scopedRepoWorktrees, scopedRepoWorktreesLoading] = useRepoWorktreeMap(
-    scopedRepoPaths,
-    Boolean(enteredProject && !showAllProfiles)
-  )
-
-  const scopedLanesLoading = enteredProjectLoading || scopedRepoWorktreesLoading
+  const [scopedRepoWorktrees] = useRepoWorktreeMap(scopedRepoPaths, Boolean(enteredProject && !showAllProfiles))
 
   const lastProjectCwdSyncRef = useRef<null | string>(null)
 
@@ -809,6 +821,14 @@ export function ChatSidebar({
   // once you've entered one.
   const sessionsLabel =
     inProject && enteredProject ? enteredProject.label : worktreeGroupingActive ? s.projects.sectionLabel : s.sessions
+
+  // Mirror the section's skeleton gate (projectsLoading + nothing to show yet):
+  // while the skeleton is up there's no point also spinning the header count.
+  const projectsSkeletonVisible =
+    worktreeGroupingActive &&
+    projectTreeLoading &&
+    !projectOverview?.length &&
+    !(inProject && (enteredProject?.sessionCount ?? 0) > 0)
 
   const runKeyedLoad = useCallback(
     (
@@ -940,12 +960,9 @@ export function ChatSidebar({
     sessionProfileTotals
   ])
 
-  // The flat recents list is everything NOT claimed by a project — loose,
-  // cwd-less, or unplaceable sessions (see scopedSessionIds, the single source).
-  const displayAgentSessions = useMemo(
-    () => (scopedSessionIds.size ? agentSessions.filter(session => !scopedSessionIds.has(session.id)) : agentSessions),
-    [agentSessions, scopedSessionIds]
-  )
+  // The flat Sessions list always shows ALL recent sessions; Projects is a
+  // parallel grouped view, not a filter on this one — nothing is hidden here.
+  const displayAgentSessions = agentSessions
 
   // Pagination is scope-aware. In "All profiles" mode it tracks the global
   // unified set. When scoped to one profile it must compare that profile's own
@@ -1064,6 +1081,10 @@ export function ChatSidebar({
     setSidebarSessionOrderManual(true)
     setSidebarSessionOrderIds(ids)
   }
+
+  // Persist the new project overview order (drag-to-reorder); orderByIds applies
+  // it over the default sort, so stale/new ids reconcile on the next render.
+  const reorderProjects = (ids: string[]) => setSidebarProjectOrderIds(ids)
 
   // Sortable rows carry live session ids; the pinned store is keyed by durable
   // (lineage-root) ids, so translate before persisting the new order.
@@ -1338,8 +1359,8 @@ export function ChatSidebar({
                 label={sessionsLabel}
                 labelMeta={
                   worktreeGroupingActive
-                    ? reposScanning
-                      ? <Codicon className="text-(--ui-text-quaternary)" name="loading" size="0.6875rem" spinning />
+                    ? reposScanning && !projectsSkeletonVisible
+                      ? <GlyphSpinner ariaLabel={s.loading} className="text-[0.6875rem] text-(--ui-text-quaternary)" />
                       : undefined
                     : recentsMeta
                 }
@@ -1348,14 +1369,15 @@ export function ChatSidebar({
                 onDeleteSession={onDeleteSession}
                 onEnterProject={onEnterProject}
                 onNewSessionInWorkspace={showAllProfiles ? undefined : onNewSessionInWorkspace}
+                onReorderProjects={showAllProfiles ? undefined : reorderProjects}
                 onReorderSessions={showAllProfiles ? undefined : reorderSessions}
                 onResumeSession={onResumeSession}
                 onToggle={() => setSidebarRecentsOpen(!agentsOpen)}
                 onTogglePin={pinSession}
                 open={agentsOpen}
                 pinned={false}
-                projectContent={inProject ? enteredProject : undefined}
-                projectLanesLoading={inProject ? scopedLanesLoading : undefined}
+                projectBackRow={inProject ? <ProjectBackRow label={s.projects.back} onClick={exitProjectScope} /> : undefined}
+                projectContent={inProject ? enteredProjectContent : undefined}
                 projectOverview={projectOverview}
                 projectOverviewPreviews={overviewPreviews}
                 projectRepoWorktrees={inProject ? scopedRepoWorktrees : undefined}
@@ -1493,9 +1515,9 @@ function SidebarSessionSkeletons() {
   return (
     <div aria-hidden="true" className="grid gap-px">
       {['w-32', 'w-40', 'w-28', 'w-36', 'w-24'].map((width, i) => (
-        <div className="grid min-h-7 grid-cols-[minmax(0,1fr)_1.5rem] items-center rounded-lg" key={`${width}-${i}`}>
-          <Skeleton className={cn('h-3.5 rounded-full', width)} />
-          <Skeleton className="mx-auto size-4 rounded-md opacity-60" />
+        <div className="grid min-h-[1.625rem] grid-cols-[minmax(0,1fr)_1.375rem] items-center rounded-md pl-2" key={`${width}-${i}`}>
+          <Skeleton className={cn('h-3 rounded-sm', width)} />
+          <Skeleton className="mx-auto size-3.5 rounded-sm opacity-60" />
         </div>
       ))}
     </div>
@@ -1564,8 +1586,6 @@ interface SidebarSessionsSectionProps {
   liveSessions?: SessionInfo[]
   // Client-side optimistic eviction layer (deleted/archived ids).
   removedSessionIds?: ReadonlySet<string>
-  // True while the entered project's hydrated lanes are loading.
-  projectLanesLoading?: boolean
   activeProjectId?: null | string
   labelMeta?: React.ReactNode
   labelIcon?: React.ReactNode
@@ -1575,6 +1595,10 @@ interface SidebarSessionsSectionProps {
   // The flat session list is the only hand-reorderable surface (grouped/project
   // views sort deterministically), so it owns the one ReorderableList.
   onReorderSessions?: (ids: string[]) => void
+  // Drag-to-reorder for the project overview list (top-level projects).
+  onReorderProjects?: (ids: string[]) => void
+  // Rendered atop the entered-project body (a "back to overview" row).
+  projectBackRow?: React.ReactNode
   dndSensors?: ReturnType<typeof useSensors>
 }
 
@@ -1606,13 +1630,14 @@ function SidebarSessionsSection({
   projectRepoWorktrees,
   liveSessions,
   removedSessionIds,
-  projectLanesLoading = false,
   activeProjectId,
   labelMeta,
   labelIcon,
   collapsible = true,
   sortable = false,
   onReorderSessions,
+  onReorderProjects,
+  projectBackRow,
   dndSensors
 }: SidebarSessionsSectionProps) {
   const sectionOpen = collapsible ? open : true
@@ -1664,34 +1689,44 @@ function SidebarSessionsSection({
   // flashing the flat session list until the overview/content/groups resolve. A
   // background refresh keeps the prior tree, so this only fires when empty.
   const showProjectsSkeleton =
-    projectsLoading && !hasProjectOverview && !hasProjectContent && !groups?.length
+    projectsLoading && !hasProjectOverview && !hasProjectContent && !projectContent && !groups?.length
 
   let inner: React.ReactNode
 
   if (showProjectsSkeleton) {
     inner = <SidebarSessionSkeletons />
+  } else if (projectContent) {
+    // Entered a project: the back row is always present, then either the
+    // (overlay-aware) content or a clean empty state — never a bare spinner or a
+    // blank pane while lanes hydrate.
+    inner = (
+      <>
+        {projectBackRow}
+        {hasProjectContent ? (
+          <EnteredProjectContent
+            liveSessions={liveSessions}
+            onNewSession={onNewSessionInWorkspace}
+            project={projectContent}
+            removedSessionIds={removedSessionIds}
+            renderRows={renderRows}
+            repoWorktrees={projectRepoWorktrees}
+          />
+        ) : (
+          emptyState
+        )}
+      </>
+    )
   } else if (showEmptyState) {
     inner = emptyState
-  } else if (projectContent) {
-    inner = (
-      <EnteredProjectContent
-        lanesLoading={projectLanesLoading}
-        liveSessions={liveSessions}
-        onNewSession={onNewSessionInWorkspace}
-        project={projectContent}
-        removedSessionIds={removedSessionIds}
-        renderRows={renderRows}
-        repoWorktrees={projectRepoWorktrees}
-      />
-    )
   } else if (projectOverview?.length) {
-    const explicit = projectOverview.filter(project => !project.isAuto)
-    const auto = projectOverview.filter(project => project.isAuto)
+    // The model is already ordered (default sort groups explicit-before-auto;
+    // a manual drag-order, when present, wins). Render in that order and make
+    // rows drag-to-reorder when a handler is wired.
+    const projectsDraggable = projectOverview.length > 1 && !!onReorderProjects
+    const Row = projectsDraggable ? SortableProjectOverviewRow : ProjectOverviewRow
 
-    // Saved projects first, discovered repos second — ordering carries the
-    // distinction; no section labels.
-    inner = [...explicit, ...auto].map(project => (
-      <ProjectOverviewRow
+    const rows = projectOverview.map(project => (
+      <Row
         activeProjectId={activeProjectId}
         key={project.id}
         onEnter={onEnterProject}
@@ -1701,6 +1736,15 @@ function SidebarSessionsSection({
         renderRows={renderRows}
       />
     ))
+
+    inner =
+      projectsDraggable && onReorderProjects ? (
+        <ReorderableList ids={projectOverview.map(project => project.id)} onReorder={onReorderProjects} sensors={dndSensors}>
+          {rows}
+        </ReorderableList>
+      ) : (
+        rows
+      )
   } else if (groups?.length) {
     // Profile/source groups never reorder; render them flat with static rows.
     inner = groups.map(group => (
@@ -1778,4 +1822,8 @@ interface SortableSessionRowProps {
 
 function SortableSidebarSessionRow(props: SortableSessionRowProps) {
   return <SidebarSessionRow {...props} {...useSortableBindings(props.session.id)} />
+}
+
+function SortableProjectOverviewRow(props: React.ComponentProps<typeof ProjectOverviewRow>) {
+  return <ProjectOverviewRow {...props} {...useSortableBindings(props.project.id)} />
 }

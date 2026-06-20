@@ -1,8 +1,10 @@
 import { atom } from 'nanostores'
 
-import type { SidebarProjectTree } from '@/app/chat/sidebar/projects/workspace-groups'
+import { liveSessionProjectId, type SidebarProjectTree } from '@/app/chat/sidebar/projects/workspace-groups'
 import { persistString, storedString } from '@/lib/storage'
 import { activeGateway, ensureActiveGatewayOpen } from '@/store/gateway'
+import { requestFreshSession } from '@/store/profile'
+import { $selectedStoredSessionId, $sessions } from '@/store/session'
 import type { ProjectInfo, ProjectsPayload } from '@/types/hermes'
 
 // First-class, per-profile Projects (named, multi-folder workspaces). State is
@@ -19,9 +21,6 @@ export const $activeProjectId = atom<null | string>(null)
 // source of project membership — the desktop no longer derives it.
 export const $projectTree = atom<SidebarProjectTree[]>([])
 export const $projectTreeLoading = atom(false)
-// Session ids claimed by any project, so the flat Recents list can exclude them
-// (one membership set, straight from the backend tree).
-export const $scopedSessionIds = atom<Set<string>>(new Set())
 
 // Client-side cache eviction (Apollo-style optimistic layer): ids the user just
 // deleted/archived. The backend tree is a snapshot that still lists them until
@@ -150,10 +149,11 @@ export async function refreshProjectTree(): Promise<void> {
   $projectTreeLoading.set(true)
   try {
     const res = await gatewayRequest<ProjectTreePayload>('projects.tree', { preview_limit: 3 })
+    // The flat Sessions list shows everything; scoped ids are only used here to
+    // reconcile the optimistic eviction layer against what the server still lists.
     const scoped = new Set(res.scoped_session_ids ?? [])
 
     $projectTree.set(res.projects ?? [])
-    $scopedSessionIds.set(scoped)
     $activeProjectId.set(res.active_id ?? null)
 
     // Reconcile the optimistic eviction layer against the fresh snapshot: keep
@@ -229,6 +229,61 @@ export interface CreateProjectInput {
   use?: boolean
 }
 
+// ── Optimistic cache layer ───────────────────────────────────────────────────
+// The project cache (list + tree + active pointer) mutates instantly on user
+// action; the write reconciles in the background and rolls the whole cache back
+// on failure — the same Apollo-style layer the session list uses.
+
+interface ProjectsSnapshot {
+  projects: ProjectInfo[]
+  tree: SidebarProjectTree[]
+  active: null | string
+}
+
+const snapshotProjects = (): ProjectsSnapshot => ({
+  projects: $projects.get(),
+  tree: $projectTree.get(),
+  active: $activeProjectId.get()
+})
+
+const restoreProjects = ({ projects, tree, active }: ProjectsSnapshot): void => {
+  $projects.set(projects)
+  $projectTree.set(tree)
+  $activeProjectId.set(active)
+}
+
+// Await an already-applied optimistic write; restore the snapshot if it throws.
+async function persistOrRollback(snap: ProjectsSnapshot, write: () => Promise<void>): Promise<void> {
+  try {
+    await write()
+  } catch (err) {
+    restoreProjects(snap)
+    throw err
+  }
+}
+
+const reconcileProjects = (): void => {
+  void refreshProjects()
+  void refreshProjectTree()
+}
+
+// Map a ProjectInfo (list shape) onto a minimal overview tree node so a created
+// project paints instantly. The backend seeds each folder as an (empty) repo, so
+// the next tree refresh fills in repos/counts; this is just the optimistic stub.
+function projectInfoToTreeNode(project: ProjectInfo): SidebarProjectTree {
+  return {
+    id: project.id,
+    label: project.name || project.id,
+    path: project.primary_path ?? project.folders?.[0]?.path ?? null,
+    color: project.color ?? null,
+    icon: project.icon ?? null,
+    isAuto: false,
+    repos: [],
+    sessionCount: 0,
+    previewSessions: []
+  }
+}
+
 export async function createProject(input: CreateProjectInput): Promise<ProjectInfo | null> {
   const res = await gatewayRequest<{ project: ProjectInfo | null }>('projects.create', {
     name: input.name,
@@ -242,10 +297,28 @@ export async function createProject(input: CreateProjectInput): Promise<ProjectI
     use: input.use ?? false
   })
 
-  await refreshProjects()
-  await refreshProjectTree()
+  // Optimistic: drop the new project into the cached list + tree the moment the
+  // create resolves, so the row (and an entered scope) shows without waiting on
+  // the background refreshes that reconcile counts/repos.
+  const created = res.project
 
-  return res.project
+  if (created) {
+    if (!$projects.get().some(proj => proj.id === created.id)) {
+      $projects.set([...$projects.get(), created])
+    }
+
+    if (!$projectTree.get().some(node => node.id === created.id)) {
+      $projectTree.set([projectInfoToTreeNode(created), ...$projectTree.get()])
+    }
+
+    if (input.use) {
+      $activeProjectId.set(created.id)
+    }
+  }
+
+  reconcileProjects()
+
+  return created
 }
 
 export async function renameProject(id: string, name: string): Promise<void> {
@@ -259,8 +332,10 @@ export async function updateProject(
   id: string,
   patch: { name?: string; color?: null | string; icon?: null | string }
 ): Promise<void> {
+  const snap = snapshotProjects()
+
   $projectTree.set(
-    $projectTree.get().map(node =>
+    snap.tree.map(node =>
       node.id === id
         ? {
             ...node,
@@ -271,15 +346,18 @@ export async function updateProject(
         : node
     )
   )
-  $projects.set($projects.get().map(proj => (proj.id === id ? { ...proj, ...patch } : proj)))
+  $projects.set(snap.projects.map(proj => (proj.id === id ? { ...proj, ...patch } : proj)))
 
-  try {
-    await gatewayRequest('projects.update', { id, ...patch })
-  } catch (err) {
-    await refreshProjects()
-    await refreshProjectTree()
-    throw err
-  }
+  // Backend treats null/undefined as "leave unchanged"; "" clears (stores NULL).
+  // Map explicit null → "" so "no color"/"no icon" actually clear.
+  await persistOrRollback(snap, () =>
+    gatewayRequest('projects.update', {
+      id,
+      ...patch,
+      ...(patch.color === null && { color: '' }),
+      ...(patch.icon === null && { icon: '' })
+    })
+  )
 }
 
 export async function addProjectFolder(
@@ -287,19 +365,82 @@ export async function addProjectFolder(
   path: string,
   opts: { label?: string; isPrimary?: boolean } = {}
 ): Promise<void> {
-  await gatewayRequest('projects.add_folder', {
-    id,
-    path,
-    label: opts.label,
-    is_primary: opts.isPrimary ?? false
-  })
-  await refreshProjects()
-  await refreshProjectTree()
+  const snap = snapshotProjects()
+  const trimmed = path.trim()
+
+  // Optimistic: append the folder to the cached project + reflect a primary-path
+  // change on its tree node, so the dialog closes onto an updated row. The folder
+  // -> repo seeding (and session regrouping) is backend-computed, so the
+  // background refresh fills repos in; a failure rolls the cache back.
+  if (trimmed) {
+    const folder = { path: trimmed, label: opts.label ?? null, is_primary: opts.isPrimary ?? false, added_at: 0 }
+
+    $projects.set(
+      snap.projects.map(proj => {
+        if (proj.id !== id || proj.folders?.some(f => f.path === trimmed)) {
+          return proj
+        }
+
+        const folders = opts.isPrimary
+          ? [folder, ...proj.folders.map(f => ({ ...f, is_primary: false }))]
+          : [...proj.folders, folder]
+
+        return { ...proj, folders, ...(opts.isPrimary && { primary_path: trimmed }) }
+      })
+    )
+
+    if (opts.isPrimary) {
+      $projectTree.set(snap.tree.map(node => (node.id === id ? { ...node, path: trimmed } : node)))
+    }
+  }
+
+  await persistOrRollback(snap, () =>
+    gatewayRequest('projects.add_folder', { id, path, label: opts.label, is_primary: opts.isPrimary ?? false })
+  )
+  reconcileProjects()
 }
 
+// True when the session currently open in the main pane belongs to `projectId`.
+// Used so deleting a project you have a session open from kicks you back to the
+// intro draft instead of stranding you in a now-orphaned view.
+function openSessionBelongsToProject(projectId: string, projects: ProjectInfo[]): boolean {
+  const openId = $selectedStoredSessionId.get()
+
+  if (!openId) {
+    return false
+  }
+
+  const open = $sessions.get().find(s => s.id === openId || s._lineage_root_id === openId)
+
+  return Boolean(open && liveSessionProjectId(open, projects) === projectId)
+}
+
+// Optimistic: drop the project from the cached tree + list the instant it's
+// clicked (the entered-scope effect exits if you deleted the project you were
+// inside), reconciling from the server payload. A failed delete restores both.
 export async function deleteProject(id: string): Promise<void> {
-  applyPayload(await gatewayRequest<ProjectsPayload>('projects.delete', { id }))
-  await refreshProjectTree()
+  const snap = snapshotProjects()
+  // Capture membership BEFORE removal — the project's folders (which determine
+  // ownership) are gone once it's dropped from the cache.
+  const kickToIntro = openSessionBelongsToProject(id, snap.projects)
+
+  $projects.set(snap.projects.filter(project => project.id !== id))
+  $projectTree.set(snap.tree.filter(node => node.id !== id))
+
+  if (snap.active === id) {
+    $activeProjectId.set(null)
+  }
+
+  // The open session's project is gone — reset to the intro draft (the session
+  // itself survives; it just falls back to Recents).
+  if (kickToIntro) {
+    requestFreshSession()
+  }
+
+  await persistOrRollback(snap, async () => {
+    applyPayload(await gatewayRequest<ProjectsPayload>('projects.delete', { id }))
+  })
+  void refreshProjectTree()
 }
 
 export async function setActiveProject(id: null | string): Promise<void> {

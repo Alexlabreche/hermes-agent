@@ -9,10 +9,6 @@ import { $worktreeRefreshToken } from '@/store/projects'
 
 import { sessionRecency, type SidebarProjectTree } from './workspace-groups'
 
-// minmax(0,1fr): pin the single column to the rail width so long labels truncate
-// instead of shoving controls off-screen.
-export const SIDEBAR_STACK = 'grid grid-cols-[minmax(0,1fr)] gap-px'
-
 // Page size when revealing more already-loaded rows within a workspace group.
 export const SIDEBAR_GROUP_PAGE = 5
 

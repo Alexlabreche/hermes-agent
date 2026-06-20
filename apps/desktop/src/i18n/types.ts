@@ -931,6 +931,9 @@ export interface Translations {
       removeWorktree: string
       removeWorktreeFailed: string
       enter: (label: string) => string
+      reorder: (label: string) => string
+      toggle: (label: string) => string
+      back: string
     }
     newSessionIn: (label: string) => string
     showMoreIn: (count: number, label: string) => string

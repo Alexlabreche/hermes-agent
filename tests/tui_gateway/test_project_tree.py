@@ -245,6 +245,34 @@ def test_discovered_repo_with_no_sessions_becomes_zero_session_project():
     assert fresh["repos"][0]["groups"] == []
 
 
+def test_explicit_project_with_no_sessions_seeds_its_folders_as_repos():
+    # A brand-new (or unloaded) project must still expose its declared folders as
+    # repos so the entered view renders and the desktop's optimistic overlay has a
+    # lane to place a freshly-created session into (otherwise it only shows after a
+    # full tree refresh).
+    project = _project("p_new", "New", ["/work/blank"])
+
+    tree = pt.build_tree([project], [], [], resolve=None, hydrate=True)
+
+    node = next(p for p in tree["projects"] if p["id"] == "p_new")
+    assert node["sessionCount"] == 0
+    assert [r["path"] for r in node["repos"]] == ["/work/blank"]
+    assert node["repos"][0]["groups"] == []
+
+
+def test_seeded_folder_repo_does_not_duplicate_a_session_derived_repo():
+    # When a folder already has sessions (same git root), seeding must not add a
+    # second repo for the same path.
+    project = _project("p_app", "App", ["/www/app"])
+    resolve = _resolver({"/www/app": ("/www/app", "/www/app")})
+    sessions = [_session("/www/app", branch="main")]
+
+    tree = pt.build_tree([project], sessions, [], resolve, hydrate=True)
+
+    node = next(p for p in tree["projects"] if p["id"] == "p_app")
+    assert [r["path"] for r in node["repos"]] == ["/www/app"]
+
+
 def test_discovered_repo_owned_by_explicit_project_is_not_duplicated():
     project = _project("p_app", "App", ["/www/app"])
     discovered = [{"root": "/www/app", "label": "app", "sessions": 2, "last_active": 1}]
